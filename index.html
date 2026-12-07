@@ -38,9 +38,9 @@
 <section class="panel blush"><h2>02. Import additional records</h2><p>Use fictional records only. Extract the document to check its patient name and date of birth. Confirm identity against the original document before comparing.</p><input id="file" type="file" accept=".pdf,.txt,image/png,image/jpeg"><button id="extract">Extract text</button><p id="import-status" role="status"></p><p id="identity-status" role="status" aria-live="polite"></p><label><input type="checkbox" id="same" disabled> I checked the original document and confirm it belongs to this patient.</label><label for="raw">Extracted text — check against the original and correct errors</label><textarea id="raw" placeholder="Use headings such as Medications, Allergies, Conditions, Results or Immunizations, with one item per line."></textarea><button id="analyze" disabled>Compare with electronic records</button><div id="matches"></div></section>
 <section class="panel"><h2>03. Personal summary</h2><p>Electronic records and selected imported items remain separately identified. Selected imported items and flagged discussion notes can also be shared in the IPS as separately labeled patient-reported information. Nothing is written to the EHR.</p><button id="make-summary">Create personal summary</button><textarea id="personal" readonly aria-label="Personal summary"></textarea><button id="copy-summary">Copy summary</button><p id="copy-status" role="status"></p></section>
       <section>
-        <h2>04. Share consolidated health summary</h2>
+        <h2>04. Share consolidated health summary <small>· Verification update</small></h2>
         <p class="muted">Shares electronic records plus selected imported items and flagged notes, clearly labeled as not clinician verified. Uses a public demo server. Anyone with the link can access it. Never use real patient data.</p>
-        <label><input type="checkbox" id="share-consent"> I have reviewed the information and agree to share the electronic records and selected patient-reported information.</label><p><button id="share" type="button">Create health link</button></p>
+        <button id="prepare" type="button">Verify information before sharing</button><div id="preview" class="match" role="status">Prepare the Bundle to see what will be shared.</div><button id="preview-download" hidden type="button">Download prepared FHIR Bundle (synthetic data)</button><label><input type="checkbox" id="share-consent" disabled> I have reviewed the information and agree to share the electronic records and selected patient-reported information.</label><p><button id="share" type="button" disabled>Create health link</button></p>
         <p id="share-status" class="muted"></p>
         <textarea id="share-link" hidden readonly></textarea>
         <button id="bundle-download" type="button" hidden>Download shared FHIR Bundle (synthetic data)</button>
@@ -90,11 +90,11 @@
     });
 
     document.getElementById("share").addEventListener("click", function () {
-      if (!summary || !document.getElementById("share-consent").checked) { document.getElementById("share-status").textContent = "Review the information and confirm sharing first."; return; }
+      if (!prepared || !document.getElementById("share-consent").checked) { document.getElementById("share-status").textContent = "Review the information and confirm sharing first."; return; }
       var button = document.getElementById("share"); button.disabled = true;
-      createHealthLink(summary).catch(function (error) {
+      createHealthLink(prepared).catch(function (error) {
         document.getElementById("share-status").textContent = error.message || String(error);
-      }).finally(function(){button.disabled=false;});
+      }).finally(function(){button.disabled=!prepared||!el("share-consent").checked;});
     });
 
     // The sandbox does not implement Patient/$summary. These reads are the
@@ -165,12 +165,12 @@
     // SMART Health Link: encrypt the IPS, host it on the public SHL demo API,
     // then put that short manifest URL in the link. Spec:
     // https://hl7.org/fhir/uv/smart-health-cards-and-links/links-specification.html
-    async function createHealthLink(data) {
+    async function createHealthLink(preparation) {
       var status = document.getElementById("share-status");
       status.textContent = "Encrypting the summary…";
-      var report = collectPatientReport();
-      var bundle = ipsBundle(JSON.parse(JSON.stringify(data)), report);
-      var snapshot = JSON.stringify(bundle, null, 2);
+      var report = preparation.report;
+      var snapshot = preparation.snapshot;
+      var bundle = JSON.parse(snapshot);
       var jose = await import("https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm");
       var keyBytes = crypto.getRandomValues(new Uint8Array(32));
       var key = base64url(keyBytes);
@@ -204,11 +204,11 @@
       var shlink = "shlink:/" + base64url(JSON.stringify(payload));
       var viewer = "https://viewer.tcpdev.org/shlink.html#" + shlink;
 
-      if (!document.getElementById("share-consent").checked) { status.textContent="Information changed during sharing. Review and create a new link. Previously created links are not revoked."; return; }
+      if (prepared !== preparation || !document.getElementById("share-consent").checked) { status.textContent="Information changed during sharing. Review and create a new link. Previously created links are not revoked."; return; }
       var box = document.getElementById("share-link");
       box.hidden = false;
       box.value = viewer;
-      await drawQr(viewer);
+      drawQr(viewer);
       status.textContent = "Link created. Included " + report.length + " patient-reported item(s). Scan this code, or copy the link.";
       document.getElementById("bundle-download").hidden=false;
       document.getElementById("bundle-download").onclick=function(){var url=URL.createObjectURL(new Blob([snapshot],{type:"application/fhir+json"}));var a=document.createElement("a");a.href=url;a.download="CareReady-synthetic-IPS.json";a.click();setTimeout(function(){URL.revokeObjectURL(url);},1000);};
@@ -371,6 +371,7 @@
 <script>
 const el=id=>document.getElementById(id);
 let imported=[];
+let prepared=null;
 let sourceText=null, extracting=false;
 function identityName(v){return v.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();}
 function identityDate(v){
@@ -396,8 +397,26 @@ function collectPatientReport(){
  document.querySelectorAll('#cards details').forEach(d=>{if(d.querySelector('.flag').checked)rows.push({group:d.dataset.group,category:labels[d.dataset.group],text:d.querySelector('.note').value.trim()||'Discuss with provider',source:'patient discussion note'});});
  return rows;
 }
-function invalidateShare(){el('share-consent').checked=false;el('bundle-download').hidden=true;el('share-link').hidden=true;el('share-link').value='';el('qr').textContent='';el('share-status').textContent='';}
+function invalidateShare(){prepared=null;el('preview').textContent='Information changed. Verify again before sharing.';el('preview-download').hidden=true;el('share-consent').disabled=true;el('share').disabled=true;el('share-consent').checked=false;el('bundle-download').hidden=true;el('share-link').hidden=true;el('share-link').value='';el('qr').textContent='';el('share-status').textContent='';}
+function downloadPrepared(snapshot){const url=URL.createObjectURL(new Blob([snapshot],{type:'application/fhir+json'}));const a=document.createElement('a');a.href=url;a.download='CareReady-prepared-IPS.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+el('prepare').onclick=()=>{invalidateShare();if(!summary)return;try{
+ const report=collectPatientReport();const selected=imported.filter(i=>i.choice==='include'||i.choice==='discuss');
+ if(selected.length&&!importAllowed())throw Error('Selected imports cannot be shared until patient identity is confirmed.');
+ const flags=document.querySelectorAll('#cards .flag:checked').length;
+ if(report.length!==selected.length+flags)throw Error('Selected items do not match the collected report. Sharing blocked.');
+ const bundle=ipsBundle(JSON.parse(JSON.stringify(summary)),report);const snapshot=JSON.stringify(bundle,null,2);
+ const electronic=1+Object.keys(labels).reduce((n,g)=>n+summary[g].length,0);
+ const section=bundle.entry[0].resource.section.find(s=>s.title==='Patient-reported information and discussion notes');
+ if(report.length&&(!section||!bundle.entry.some(e=>e.resource.resourceType==='DocumentReference')))throw Error('Patient-reported section missing. Sharing blocked.');
+ const preview=el('preview');preview.replaceChildren();const heading=document.createElement('strong');heading.textContent='Prepared Bundle — review before consenting';preview.append(heading);
+ const counts=document.createElement('p');counts.textContent='Electronic resources: '+electronic+' | Selected imported items: '+selected.length+' | Flagged electronic sections: '+flags+' | Total Bundle resources: '+bundle.entry.length;preview.append(counts);
+ const list=document.createElement('ul');for(const r of report){const li=document.createElement('li');li.textContent=r.category+': '+r.text+' — '+r.source+' (not clinician verified)';list.append(li);}if(report.length)preview.append(list);else{const p=document.createElement('p');p.textContent='No patient-reported information selected. This Bundle contains electronic records only. To add information, select Include as patient-confirmed or Flag for discussion in section 02, then verify again.';preview.append(p);}
+ prepared={report,snapshot};el('preview-download').hidden=false;el('share-consent').disabled=false;
+ }catch(e){el('preview').textContent=e.message;}};
+el('preview-download').onclick=()=>{if(prepared)downloadPrepared(prepared.snapshot);};
+el('share-consent').onchange=()=>{el('share').disabled=!prepared||!el('share-consent').checked;};
 el('cards').addEventListener('input',invalidateShare);
+el('cards').addEventListener('change',invalidateShare);
 el('matches').addEventListener('change',invalidateShare);
 function resetImport(){invalidateShare();imported=[];el('matches').replaceChildren();el('personal').value='';}
 el('file').onchange=()=>{sourceText=null;resetImport();el('raw').value='';el('same').checked=false;updateIdentity();};
@@ -423,7 +442,7 @@ el('analyze').onclick=()=>{
  const status=exact?'Possible duplicate':near?'Possible discrepancy / related item':'Not matched in retrieved records';
  imported.push({group,text:line,status,match:exact||near||'',choice:exact?'exclude':'pending'});
  }
- for(const item of imported){const d=document.createElement('div');d.className='match';const p=document.createElement('p');p.textContent=labels[item.group]+': '+item.text+' — '+item.status+(item.match?' | Match: '+item.match:'');d.append(p);const sel=document.createElement('select');sel.setAttribute('aria-label','Review '+item.text);for(const [v,t] of [['pending','Needs review'],['include','Include as patient-confirmed'],['discuss','Flag for discussion'],['exclude','Exclude']]){const o=new Option(t,v);sel.add(o);}sel.value=item.choice;sel.onchange=()=>{item.choice=sel.value;el('personal').value='';};d.append(sel);el('matches').append(d);}
+ for(const item of imported){const d=document.createElement('div');d.className='match';const p=document.createElement('p');p.textContent=labels[item.group]+': '+item.text+' — '+item.status+(item.match?' | Match: '+item.match:'');d.append(p);const sel=document.createElement('select');sel.setAttribute('aria-label','Review '+item.text);for(const [v,t] of [['pending','Needs review'],['include','Include as patient-confirmed'],['discuss','Flag for discussion'],['exclude','Exclude']]){const o=new Option(t,v);sel.add(o);}sel.value=item.choice;sel.onchange=()=>{item.choice=sel.value;invalidateShare();el('personal').value='';};d.append(sel);el('matches').append(d);}
  el('import-status').textContent=imported.length?imported.length+' candidate items. Matching is approximate; check each against the source.':'No items found. Add category headings and one item per line.';
 };
 el('make-summary').onclick=()=>{if(!summary)return;let lines=['CareReady personal summary — synthetic data',formatName(summary.patient),'Electronic records (retrieved subset):'];for(const g of Object.keys(labels)){lines.push(labels[g]+': '+(existing(g).join('; ')||'No items returned / availability uncertain'));}lines.push('Patient-confirmed imported information (not clinician verified):');for(const i of imported.filter(x=>x.choice==='include'))lines.push(labels[i.group]+': '+i.text+' [uploaded document]');lines.push('Discussion checklist:');for(const i of imported.filter(x=>x.choice==='discuss'))lines.push(labels[i.group]+': '+i.text+' [uploaded document; '+i.status+']');document.querySelectorAll('#cards details').forEach(d=>{if(d.querySelector('.flag').checked)lines.push(labels[d.dataset.group]+': '+(d.querySelector('.note').value||'Discuss with provider'));});lines.push('Pending imported items: '+imported.filter(x=>x.choice==='pending').length+' (not included).');el('personal').value=lines.join('\n');};
