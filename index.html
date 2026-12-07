@@ -43,6 +43,7 @@
         <label><input type="checkbox" id="share-consent"> I have reviewed the information and agree to share the electronic records and selected patient-reported information.</label><p><button id="share" type="button">Create health link</button></p>
         <p id="share-status" class="muted"></p>
         <textarea id="share-link" hidden readonly></textarea>
+        <button id="bundle-download" type="button" hidden>Download shared FHIR Bundle (synthetic data)</button>
         <p id="qr" aria-label="QR code for the SMART Health Link"></p>
       </section>
 
@@ -167,7 +168,9 @@
     async function createHealthLink(data) {
       var status = document.getElementById("share-status");
       status.textContent = "Encrypting the summary…";
-      var bundle = ipsBundle(JSON.parse(JSON.stringify(data)), collectPatientReport());
+      var report = collectPatientReport();
+      var bundle = ipsBundle(JSON.parse(JSON.stringify(data)), report);
+      var snapshot = JSON.stringify(bundle, null, 2);
       var jose = await import("https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm");
       var keyBytes = crypto.getRandomValues(new Uint8Array(32));
       var key = base64url(keyBytes);
@@ -206,7 +209,9 @@
       box.hidden = false;
       box.value = viewer;
       await drawQr(viewer);
-      status.textContent = "Scan this code, or copy the link.";
+      status.textContent = "Link created. Included " + report.length + " patient-reported item(s). Scan this code, or copy the link.";
+      document.getElementById("bundle-download").hidden=false;
+      document.getElementById("bundle-download").onclick=function(){var url=URL.createObjectURL(new Blob([snapshot],{type:"application/fhir+json"}));var a=document.createElement("a");a.href=url;a.download="CareReady-synthetic-IPS.json";a.click();setTimeout(function(){URL.revokeObjectURL(url);},1000);};
     }
 
     function drawQr(text) {
@@ -251,10 +256,29 @@
         var reportText = report.map(function(r){return r.category + ": " + r.text + " [" + r.source + "; not clinician verified]";}).join("\n");
         var doc = {resourceType:"DocumentReference", id:crypto.randomUUID(), status:"current", type:{text:"Patient-reported additional information and discussion notes"}, subject:{reference:"urn:uuid:"+patient.id}, author:[{reference:"urn:uuid:"+patient.id}], description:"Patient-reported information; not clinician verified. Original records are unchanged.", content:[{attachment:{contentType:"text/plain",data:bytesBase64(new TextEncoder().encode(reportText)),title:"Patient-reported information"}}]};
         var docEntry = entry(doc); entries.push(docEntry);
-        var narrative = function(rows){return {status:"additional",div:'<div xmlns="http://www.w3.org/1999/xhtml"><p>Patient-reported information — not clinician verified. Original electronic records are unchanged.</p><ul>'+rows.map(function(r){return '<li>'+escapeXml(r.category+": "+r.text+" ["+r.source+"]")+'</li>';}).join('')+'</ul></div>'};};
+        var narrative = function(rows){return {status:"additional",div:'<div xmlns="http://www.w3.org/1999/xhtml"><p>Electronic records and patient-reported information are labeled separately. Patient-reported information is not clinician verified.</p><ul>'+rows.map(function(r){return '<li>'+escapeXml(r.category+": "+r.text+" ["+r.source+"]")+'</li>';}).join('')+'</ul></div>'};};
         composition.section.push({title:"Patient-reported information and discussion notes",code:{text:"Patient-reported information"},text:narrative(report),entry:[{reference:docEntry.fullUrl}]});
         var groupOrder=["problems","allergies","medications","immunizations","results"];
-        groupOrder.forEach(function(g,i){var rows=report.filter(function(r){return r.group===g;});if(rows.length) composition.section[i].text=narrative(rows);});
+        groupOrder.forEach(function(g,i){
+          var rows=report.filter(function(r){return r.group===g;}); if(!rows.length)return;
+          var sec=composition.section[i];
+          var original=[problems,allergies,medications,immunizations,results][i];
+          var originalRows=original.map(function(e){var r=e.resource;return {category:"Electronic record",text:g==="medications"?medicationName(r):g==="results"?resultLine(r):codeText(g==="immunizations"?r.vaccineCode:r.code),source:"retrieved FHIR record"};});
+          sec.text=narrative(originalRows.concat(rows));
+          rows.forEach(function(r){
+            // Only explicitly included transcriptions become typed resources. Discussion notes remain narrative.
+            if(r.choice!=="include")return;
+            var subject={reference:"urn:uuid:"+patient.id};
+            var label="Patient-reported (not clinician verified): "+r.text;
+            var note=[{text:"Patient-confirmed transcription from uploaded document; not clinician verified. Do not use as a treatment order."}];
+            var resource;
+            if(g==="allergies")resource={resourceType:"AllergyIntolerance",patient:subject,asserter:subject,verificationStatus:{coding:[{system:"http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",code:"unconfirmed"}]},code:{text:label},note:note};
+            if(g==="problems")resource={resourceType:"Condition",subject:subject,asserter:subject,verificationStatus:{coding:[{system:"http://terminology.hl7.org/CodeSystem/condition-ver-status",code:"unconfirmed"}]},code:{text:label},note:note};
+            if(g==="medications")resource={resourceType:"MedicationStatement",subject:subject,informationSource:subject,status:"unknown",medicationCodeableConcept:{text:label},note:note};
+            if(!resource)return;
+            var e=entry(resource);entries.push(e);if(!sec.entry)sec.entry=[];sec.entry.push({reference:e.fullUrl});delete sec.emptyReason;
+          });
+        });
       }
       entries.unshift(entry(composition));
 
@@ -368,11 +392,11 @@ const norm=t=>t.toLowerCase().replace(/[^a-z0-9.]+/g,' ').trim();
 const labels={allergies:'Allergies',medications:'Medications',problems:'Medical conditions',results:'Test results',immunizations:'Immunizations'};
 function collectPatientReport(){
  const rows=[];
- if(importAllowed()) for(const i of imported){if(i.choice==='include'||i.choice==='discuss') rows.push({group:i.group,category:labels[i.group],text:i.text,source:i.choice==='include'?'patient-confirmed transcription from uploaded document':'uploaded document; flagged for discussion; '+i.status});}
+ if(importAllowed()) for(const i of imported){if(i.choice==='include'||i.choice==='discuss') rows.push({group:i.group,category:labels[i.group],text:i.text,choice:i.choice,source:i.choice==='include'?'patient-confirmed transcription from uploaded document':'uploaded document; flagged for discussion; '+i.status});}
  document.querySelectorAll('#cards details').forEach(d=>{if(d.querySelector('.flag').checked)rows.push({group:d.dataset.group,category:labels[d.dataset.group],text:d.querySelector('.note').value.trim()||'Discuss with provider',source:'patient discussion note'});});
  return rows;
 }
-function invalidateShare(){el('share-consent').checked=false;el('share-link').hidden=true;el('share-link').value='';el('qr').textContent='';el('share-status').textContent='';}
+function invalidateShare(){el('share-consent').checked=false;el('bundle-download').hidden=true;el('share-link').hidden=true;el('share-link').value='';el('qr').textContent='';el('share-status').textContent='';}
 el('cards').addEventListener('input',invalidateShare);
 el('matches').addEventListener('change',invalidateShare);
 function resetImport(){invalidateShare();imported=[];el('matches').replaceChildren();el('personal').value='';}
