@@ -63,7 +63,18 @@
       d.innerHTML='<summary>'+groups[id]+'</summary><ul id="'+id+'"></ul><label><input type="checkbox" class="review"> Mark as reviewed</label><label><input type="checkbox" class="flag"> Flag for discussion</label><textarea class="note" aria-label="Discussion note" placeholder="Optional discussion note"></textarea>';
       document.getElementById('cards').append(d); d.dataset.group=id;
     });
-    document.getElementById('cards').addEventListener('change',function(){var n=document.querySelectorAll('.review:checked').length;document.getElementById('progress').value=n;document.getElementById('progress-label').textContent=n+' of 5 sections reviewed';});
+    document.getElementById('cards').addEventListener('change',function(event){
+      var target=event.target;
+      var card=target.closest('details');
+      if(card && target.checked){
+        if(target.classList.contains('review')) card.querySelector('.flag').checked=false;
+        if(target.classList.contains('flag')) card.querySelector('.review').checked=false;
+      }
+      var n=Array.from(document.querySelectorAll('#cards details')).filter(function(d){return d.querySelector('.review').checked || d.querySelector('.flag').checked;}).length;
+      document.getElementById('progress').value=n;
+      document.getElementById('progress-label').textContent=n+' of 5 sections reviewed';
+      document.getElementById('personal').value='';
+    });
     FHIR.oauth2.ready()
       .then(loadSummary)
       .then(showSummary)
@@ -351,7 +362,7 @@ el('analyze').onclick=()=>{
  for(const item of imported){const d=document.createElement('div');d.className='match';const p=document.createElement('p');p.textContent=labels[item.group]+': '+item.text+' — '+item.status+(item.match?' | Match: '+item.match:'');d.append(p);const sel=document.createElement('select');sel.setAttribute('aria-label','Review '+item.text);for(const [v,t] of [['pending','Needs review'],['include','Include as patient-confirmed'],['discuss','Flag for discussion'],['exclude','Exclude']]){const o=new Option(t,v);sel.add(o);}sel.value=item.choice;sel.onchange=()=>{item.choice=sel.value;el('personal').value='';};d.append(sel);el('matches').append(d);}
  el('import-status').textContent=imported.length?imported.length+' candidate items. Matching is approximate; check each against the source.':'No items found. Add category headings and one item per line.';
 };
-el('make-summary').onclick=()=>{if(!summary)return;let lines=['CareReady personal summary — synthetic data',formatName(summary.patient),'Electronic records (retrieved subset):'];for(const g of Object.keys(labels)){lines.push(labels[g]+': '+(existing(g).join('; ')||'No items returned / availability uncertain'));}lines.push('Patient-confirmed imported information (not clinician verified):');for(const i of imported.filter(x=>x.choice==='include'))lines.push(labels[i.group]+': '+i.text+' [uploaded document]');lines.push('Discussion checklist:');for(const i of imported.filter(x=>x.choice==='discuss'))lines.push(labels[i.group]+': '+i.text+' [uploaded document; '+i.status+']');document.querySelectorAll('#cards details').forEach(d=>{if(d.querySelector('.flag').checked||d.querySelector('.note').value.trim())lines.push(labels[d.dataset.group]+': '+(d.querySelector('.note').value||'Discuss with provider'));});lines.push('Pending imported items: '+imported.filter(x=>x.choice==='pending').length+' (not included).');el('personal').value=lines.join('\n');};
+el('make-summary').onclick=()=>{if(!summary)return;let lines=['CareReady personal summary — synthetic data',formatName(summary.patient),'Electronic records (retrieved subset):'];for(const g of Object.keys(labels)){lines.push(labels[g]+': '+(existing(g).join('; ')||'No items returned / availability uncertain'));}lines.push('Patient-confirmed imported information (not clinician verified):');for(const i of imported.filter(x=>x.choice==='include'))lines.push(labels[i.group]+': '+i.text+' [uploaded document]');lines.push('Discussion checklist:');for(const i of imported.filter(x=>x.choice==='discuss'))lines.push(labels[i.group]+': '+i.text+' [uploaded document; '+i.status+']');document.querySelectorAll('#cards details').forEach(d=>{if(d.querySelector('.flag').checked)lines.push(labels[d.dataset.group]+': '+(d.querySelector('.note').value||'Discuss with provider'));});lines.push('Pending imported items: '+imported.filter(x=>x.choice==='pending').length+' (not included).');el('personal').value=lines.join('\n');};
 el('copy-summary').onclick=async()=>{try{if(!el('personal').value)throw Error('Create the summary first.');await navigator.clipboard.writeText(el('personal').value);el('copy-status').textContent='Copied.';}catch(e){el('copy-status').textContent=e.message;}};
 </script></body>
 </html>
