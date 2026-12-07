@@ -35,7 +35,7 @@
     <section id="record" hidden>
 <div class="profile"><h2>Patient profile</h2><p id="identity"></p></div>
 <h2>01. Review your records</h2><p id="progress-label">0 of 5 sections reviewed</p><progress id="progress" max="5" value="0"></progress><div id="cards"></div>
-<section class="panel blush"><h2>02. Import additional records</h2><p>Use fictional records only. Confirm that the document belongs to the selected patient.</p><input id="file" type="file" accept=".pdf,.txt,image/png,image/jpeg"><label><input type="checkbox" id="same"> I confirm this document belongs to this patient.</label><button id="extract">Extract text</button><p id="import-status" role="status"></p><label for="raw">Extracted text — check against the original and correct errors</label><textarea id="raw" placeholder="Use headings such as Medications, Allergies, Conditions, Results or Immunizations, with one item per line."></textarea><button id="analyze">Compare with electronic records</button><div id="matches"></div></section>
+<section class="panel blush"><h2>02. Import additional records</h2><p>Use fictional records only. Extract the document to check its patient name and date of birth. Confirm identity against the original document before comparing.</p><input id="file" type="file" accept=".pdf,.txt,image/png,image/jpeg"><button id="extract">Extract text</button><p id="import-status" role="status"></p><p id="identity-status" role="status" aria-live="polite"></p><label><input type="checkbox" id="same" disabled> I checked the original document and confirm it belongs to this patient.</label><label for="raw">Extracted text — check against the original and correct errors</label><textarea id="raw" placeholder="Use headings such as Medications, Allergies, Conditions, Results or Immunizations, with one item per line."></textarea><button id="analyze" disabled>Compare with electronic records</button><div id="matches"></div></section>
 <section class="panel"><h2>03. Personal summary</h2><p>Electronic records and selected imported items remain separately identified. Selected imported items and flagged discussion notes can also be shared in the IPS as separately labeled patient-reported information. Nothing is written to the EHR.</p><button id="make-summary">Create personal summary</button><textarea id="personal" readonly aria-label="Personal summary"></textarea><button id="copy-summary">Copy summary</button><p id="copy-status" role="status"></p></section>
       <section>
         <h2>04. Share consolidated health summary</h2>
@@ -347,11 +347,28 @@
 <script>
 const el=id=>document.getElementById(id);
 let imported=[];
+let sourceText=null, extracting=false;
+function identityName(v){return v.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();}
+function identityDate(v){
+ v=v.trim(); let m=v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/), y,mo,d;
+ if(m){[,y,mo,d]=m;}else if((m=v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))){[,mo,d,y]=m;}else if((m=v.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/))){const months=['january','february','march','april','may','june','july','august','september','october','november','december'];mo=months.findIndex(x=>x===m[1].toLowerCase()||x.slice(0,3)===m[1].toLowerCase())+1;d=m[2];y=m[3];}else return null;
+ y=+y;mo=+mo;d=+d;const date=new Date(Date.UTC(y,mo-1,d));return date.getUTCFullYear()===y&&date.getUTCMonth()===mo-1&&date.getUTCDate()===d?date.toISOString().slice(0,10):null;
+}
+function checkIdentity(text,patient){
+ const names=[],dates=[];for(const line of text.split(/\r?\n/)){let m=line.match(/^\s*(?:patient(?: name)?|name)\s*:\s*(.+?)\s*$/i);if(m)names.push(m[1]);m=line.match(/^\s*(?:date of birth|dob|birth date)\s*:\s*(.+?)\s*$/i);if(m)dates.push(m[1]);}
+ const expectedName=identityName(formatName(patient)), expectedDate=identityDate(patient.birthDate||'');
+ const mismatch=names.some(n=>expectedName&&identityName(n)!==expectedName)||dates.some(d=>identityDate(d)&&expectedDate&&identityDate(d)!==expectedDate);
+ return {state:mismatch?'mismatch':names.length&&dates.length&&expectedName&&expectedDate&&dates.every(d=>identityDate(d)===expectedDate)?'match':'unknown',names,dates};
+}
+function identityState(){if(!summary||extracting||sourceText===null)return 'pending';const original=checkIdentity(sourceText,summary.patient), edited=checkIdentity(el('raw').value,summary.patient);return original.state==='mismatch'||edited.state==='mismatch'?'mismatch':original.state==='match'&&edited.state==='match'?'match':'unknown';}
+function updateIdentity(){const state=identityState(), node=el('identity-status');el('same').disabled=state==='pending'||state==='mismatch';if(el('same').disabled)el('same').checked=false;el('analyze').disabled=el('same').disabled||!el('same').checked;node.style.color=state==='mismatch'?'#a32121':state==='match'?'#405b30':'#795516';node.textContent=state==='pending'?'Extract a document before confirming identity.':state==='mismatch'?'Patient identity mismatch — selected patient: '+formatName(summary.patient)+' / '+summary.patient.birthDate+'. Document: '+checkIdentity(sourceText,summary.patient).names.join('; ')+' / '+checkIdentity(sourceText,summary.patient).dates.join('; ')+'. Comparison blocked. Upload the correct document.':state==='match'?'Patient name and date of birth match the selected record. Check the original document and confirm.':'Unable to verify both identifiers automatically. Check the original document carefully before confirming.';}
+function importAllowed(){const state=identityState();return el('same').checked&&(state==='match'||state==='unknown');}
+
 const norm=t=>t.toLowerCase().replace(/[^a-z0-9.]+/g,' ').trim();
 const labels={allergies:'Allergies',medications:'Medications',problems:'Medical conditions',results:'Test results',immunizations:'Immunizations'};
 function collectPatientReport(){
  const rows=[];
- if(el('same').checked) for(const i of imported){if(i.choice==='include'||i.choice==='discuss') rows.push({group:i.group,category:labels[i.group],text:i.text,source:i.choice==='include'?'patient-confirmed transcription from uploaded document':'uploaded document; flagged for discussion; '+i.status});}
+ if(importAllowed()) for(const i of imported){if(i.choice==='include'||i.choice==='discuss') rows.push({group:i.group,category:labels[i.group],text:i.text,source:i.choice==='include'?'patient-confirmed transcription from uploaded document':'uploaded document; flagged for discussion; '+i.status});}
  document.querySelectorAll('#cards details').forEach(d=>{if(d.querySelector('.flag').checked)rows.push({group:d.dataset.group,category:labels[d.dataset.group],text:d.querySelector('.note').value.trim()||'Discuss with provider',source:'patient discussion note'});});
  return rows;
 }
@@ -359,22 +376,22 @@ function invalidateShare(){el('share-consent').checked=false;el('share-link').hi
 el('cards').addEventListener('input',invalidateShare);
 el('matches').addEventListener('change',invalidateShare);
 function resetImport(){invalidateShare();imported=[];el('matches').replaceChildren();el('personal').value='';}
-el('file').onchange=()=>{resetImport();el('raw').value='';el('same').checked=false;};
-el('same').onchange=()=>{if(!el('same').checked)resetImport();};
-el('raw').oninput=resetImport;
+el('file').onchange=()=>{sourceText=null;resetImport();el('raw').value='';el('same').checked=false;updateIdentity();};
+el('same').onchange=()=>{if(!el('same').checked)resetImport();updateIdentity();};
+el('raw').oninput=()=>{resetImport();el('same').checked=false;updateIdentity();};
 el('extract').onclick=async()=>{
- const f=el('file').files[0]; if(!f||!el('same').checked){el('import-status').textContent='Choose a file and confirm patient identity first.';return;}
+ const f=el('file').files[0]; if(!f){el('import-status').textContent='Choose a file first.';return;}
  if(f.size>10*1024*1024){el('import-status').textContent='Choose a file under 10 MB.';return;}
- el('extract').disabled=true;el('file').disabled=true;el('same').disabled=true;resetImport();el('raw').value='';el('import-status').textContent='Extracting text locally…';
+ extracting=true;sourceText=null;el('same').checked=false;el('extract').disabled=true;el('file').disabled=true;updateIdentity();resetImport();el('raw').value='';el('import-status').textContent='Extracting text locally…';
  try{let text='';if(/\.txt$/i.test(f.name))text=await f.text();else if(/\.pdf$/i.test(f.name)){
  const pdfjs=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/pdf.mjs');pdfjs.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/pdf.worker.mjs';const pdf=await pdfjs.getDocument({data:await f.arrayBuffer()}).promise;
  if(pdf.numPages>10)throw Error('Use a PDF of 10 pages or fewer.');for(let i=1;i<=pdf.numPages;i++){const p=await pdf.getPage(i);const c=await p.getTextContent();text+=c.items.map(x=>x.str+(x.hasEOL?'\n':' ')).join('')+'\n';}if(!text.trim())throw Error('Scanned PDF: upload a page as JPG or PNG instead.');
- }else if(/^image\/(png|jpeg)$/.test(f.type)){const {createWorker}=await import('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/+esm');const w=await createWorker('eng');try{text=(await w.recognize(f)).data.text;}finally{await w.terminate();}}else throw Error('Unsupported file type');el('raw').value=text;el('import-status').textContent='Check extracted text and organize it under the category headings before comparing.';
- }catch(e){el('import-status').textContent=e.message+' You may paste corrected text manually.';}finally{el('extract').disabled=false;el('file').disabled=false;el('same').disabled=false;}
+ }else if(/^image\/(png|jpeg)$/.test(f.type)){const {createWorker}=await import('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/+esm');const w=await createWorker('eng');try{text=(await w.recognize(f)).data.text;}finally{await w.terminate();}}else throw Error('Unsupported file type');sourceText=text;el('raw').value=text;el('import-status').textContent='Check extracted text and organize it under the category headings before comparing.';
+ }catch(e){el('import-status').textContent=e.message+' Upload a readable document to continue.';}finally{el('extract').disabled=false;el('file').disabled=false;extracting=false;updateIdentity();}
 };
 function existing(group){return (summary[group]||[]).map(r=>group==='medications'?medicationName(r):group==='results'?resultLine(r):codeText(group==='immunizations'?r.vaccineCode:r.code));}
 el('analyze').onclick=()=>{
- resetImport();if(!summary||!el('same').checked){el('import-status').textContent='Confirm patient identity before comparing.';return;}
+ resetImport();if(!summary||!importAllowed()){el('import-status').textContent='Confirm patient identity before comparing.';return;}
  let group=null;const heads={allergies:'allergies',medications:'medications',conditions:'problems','medical conditions':'problems',problems:'problems',results:'results','test results':'results',immunizations:'immunizations'};
  for(let line of el('raw').value.split(/\n/)){line=line.trim().replace(/^[-•]\s*/,'');if(!line)continue;let h=norm(line.replace(/:$/,''));if(heads[h]){group=heads[h];continue;}if(!group)continue;
  const n=norm(line), old=existing(group);const exact=old.find(x=>norm(x)===n)||imported.find(x=>x.group===group&&norm(x.text)===n)?.text;
