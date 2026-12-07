@@ -36,11 +36,11 @@
 <div class="profile"><h2>Patient profile</h2><p id="identity"></p></div>
 <h2>01. Review your records</h2><p id="progress-label">0 of 5 sections reviewed</p><progress id="progress" max="5" value="0"></progress><div id="cards"></div>
 <section class="panel blush"><h2>02. Import additional records</h2><p>Use fictional records only. Confirm that the document belongs to the selected patient.</p><input id="file" type="file" accept=".pdf,.txt,image/png,image/jpeg"><label><input type="checkbox" id="same"> I confirm this document belongs to this patient.</label><button id="extract">Extract text</button><p id="import-status" role="status"></p><label for="raw">Extracted text — check against the original and correct errors</label><textarea id="raw" placeholder="Use headings such as Medications, Allergies, Conditions, Results or Immunizations, with one item per line."></textarea><button id="analyze">Compare with electronic records</button><div id="matches"></div></section>
-<section class="panel"><h2>03. Personal summary</h2><p>Electronic records and selected imported items remain separately identified. Notes are temporary and not sent to the EHR or SMART Health Link.</p><button id="make-summary">Create personal summary</button><textarea id="personal" readonly aria-label="Personal summary"></textarea><button id="copy-summary">Copy summary</button><p id="copy-status" role="status"></p></section>
+<section class="panel"><h2>03. Personal summary</h2><p>Electronic records and selected imported items remain separately identified. Selected imported items and flagged discussion notes can also be shared in the IPS as separately labeled patient-reported information. Nothing is written to the EHR.</p><button id="make-summary">Create personal summary</button><textarea id="personal" readonly aria-label="Personal summary"></textarea><button id="copy-summary">Copy summary</button><p id="copy-status" role="status"></p></section>
       <section>
-        <h2>04. Share electronic summary</h2>
-        <p class="muted">Shares only the original electronic summary using a public demo server. Anyone with the link can access it. Never use real patient data.</p>
-        <p><button id="share" type="button">Create health link</button></p>
+        <h2>04. Share consolidated health summary</h2>
+        <p class="muted">Shares electronic records plus selected imported items and flagged notes, clearly labeled as not clinician verified. Uses a public demo server. Anyone with the link can access it. Never use real patient data.</p>
+        <label><input type="checkbox" id="share-consent"> I have reviewed the information and agree to share the electronic records and selected patient-reported information.</label><p><button id="share" type="button">Create health link</button></p>
         <p id="share-status" class="muted"></p>
         <textarea id="share-link" hidden readonly></textarea>
         <p id="qr" aria-label="QR code for the SMART Health Link"></p>
@@ -89,9 +89,11 @@
     });
 
     document.getElementById("share").addEventListener("click", function () {
+      if (!summary || !document.getElementById("share-consent").checked) { document.getElementById("share-status").textContent = "Review the information and confirm sharing first."; return; }
+      var button = document.getElementById("share"); button.disabled = true;
       createHealthLink(summary).catch(function (error) {
         document.getElementById("share-status").textContent = error.message || String(error);
-      });
+      }).finally(function(){button.disabled=false;});
     });
 
     // The sandbox does not implement Patient/$summary. These reads are the
@@ -165,8 +167,8 @@
     async function createHealthLink(data) {
       var status = document.getElementById("share-status");
       status.textContent = "Encrypting the summary…";
+      var bundle = ipsBundle(JSON.parse(JSON.stringify(data)), collectPatientReport());
       var jose = await import("https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm");
-      var bundle = ipsBundle(data);
       var keyBytes = crypto.getRandomValues(new Uint8Array(32));
       var key = base64url(keyBytes);
       var token = await new jose.CompactEncrypt(new TextEncoder().encode(JSON.stringify(bundle)))
@@ -199,6 +201,7 @@
       var shlink = "shlink:/" + base64url(JSON.stringify(payload));
       var viewer = "https://viewer.tcpdev.org/shlink.html#" + shlink;
 
+      if (!document.getElementById("share-consent").checked) { status.textContent="Information changed during sharing. Review and create a new link. Previously created links are not revoked."; return; }
       var box = document.getElementById("share-link");
       box.hidden = false;
       box.value = viewer;
@@ -218,7 +221,7 @@
       });
     }
 
-    function ipsBundle(data) {
+    function ipsBundle(data, report) {
       var patient = data.patient;
       var entries = [entry(patient)];
       var problems = data.problems.map(entry);
@@ -235,7 +238,7 @@
         subject: { reference: "urn:uuid:" + patient.id },
         date: new Date().toISOString(),
         title: "International Patient Summary",
-        author: [{ display: "SMART Patient App" }],
+        author: [{ display: "CareReady — educational prototype" }],
         section: [
           section("Problems", "11450-4", problems),
           section("Allergies and intolerances", "48765-2", allergies),
@@ -244,6 +247,15 @@
           section("Results", "30954-2", results)
         ]
       };
+      if (report && report.length) {
+        var reportText = report.map(function(r){return r.category + ": " + r.text + " [" + r.source + "; not clinician verified]";}).join("\n");
+        var doc = {resourceType:"DocumentReference", id:crypto.randomUUID(), status:"current", type:{text:"Patient-reported additional information and discussion notes"}, subject:{reference:"urn:uuid:"+patient.id}, author:[{reference:"urn:uuid:"+patient.id}], description:"Patient-reported information; not clinician verified. Original records are unchanged.", content:[{attachment:{contentType:"text/plain",data:bytesBase64(new TextEncoder().encode(reportText)),title:"Patient-reported information"}}]};
+        var docEntry = entry(doc); entries.push(docEntry);
+        var narrative = function(rows){return {status:"additional",div:'<div xmlns="http://www.w3.org/1999/xhtml"><p>Patient-reported information — not clinician verified. Original electronic records are unchanged.</p><ul>'+rows.map(function(r){return '<li>'+escapeXml(r.category+": "+r.text+" ["+r.source+"]")+'</li>';}).join('')+'</ul></div>'};};
+        composition.section.push({title:"Patient-reported information and discussion notes",code:{text:"Patient-reported information"},text:narrative(report),entry:[{reference:docEntry.fullUrl}]});
+        var groupOrder=["problems","allergies","medications","immunizations","results"];
+        groupOrder.forEach(function(g,i){var rows=report.filter(function(r){return r.group===g;});if(rows.length) composition.section[i].text=narrative(rows);});
+      }
       entries.unshift(entry(composition));
 
       return {
@@ -254,6 +266,8 @@
       };
     }
 
+    function escapeXml(value){return String(value).replace(/[&<>"']/g,function(c){return ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"})[c];});}
+    function bytesBase64(bytes){var binary="";bytes.forEach(function(b){binary+=String.fromCharCode(b);});return btoa(binary);}
     function entry(resource) {
       if (!resource.id) resource.id = crypto.randomUUID();
       return { fullUrl: "urn:uuid:" + resource.id, resource: resource };
@@ -335,7 +349,16 @@ const el=id=>document.getElementById(id);
 let imported=[];
 const norm=t=>t.toLowerCase().replace(/[^a-z0-9.]+/g,' ').trim();
 const labels={allergies:'Allergies',medications:'Medications',problems:'Medical conditions',results:'Test results',immunizations:'Immunizations'};
-function resetImport(){imported=[];el('matches').replaceChildren();el('personal').value='';}
+function collectPatientReport(){
+ const rows=[];
+ if(el('same').checked) for(const i of imported){if(i.choice==='include'||i.choice==='discuss') rows.push({group:i.group,category:labels[i.group],text:i.text,source:i.choice==='include'?'patient-confirmed transcription from uploaded document':'uploaded document; flagged for discussion; '+i.status});}
+ document.querySelectorAll('#cards details').forEach(d=>{if(d.querySelector('.flag').checked)rows.push({group:d.dataset.group,category:labels[d.dataset.group],text:d.querySelector('.note').value.trim()||'Discuss with provider',source:'patient discussion note'});});
+ return rows;
+}
+function invalidateShare(){el('share-consent').checked=false;el('share-link').hidden=true;el('share-link').value='';el('qr').textContent='';el('share-status').textContent='';}
+el('cards').addEventListener('input',invalidateShare);
+el('matches').addEventListener('change',invalidateShare);
+function resetImport(){invalidateShare();imported=[];el('matches').replaceChildren();el('personal').value='';}
 el('file').onchange=()=>{resetImport();el('raw').value='';el('same').checked=false;};
 el('same').onchange=()=>{if(!el('same').checked)resetImport();};
 el('raw').oninput=resetImport;
@@ -344,7 +367,7 @@ el('extract').onclick=async()=>{
  if(f.size>10*1024*1024){el('import-status').textContent='Choose a file under 10 MB.';return;}
  el('extract').disabled=true;el('file').disabled=true;el('same').disabled=true;resetImport();el('raw').value='';el('import-status').textContent='Extracting text locally…';
  try{let text='';if(/\.txt$/i.test(f.name))text=await f.text();else if(/\.pdf$/i.test(f.name)){
- const pdfjs=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.mjs');pdfjs.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.mjs';const pdf=await pdfjs.getDocument({data:await f.arrayBuffer()}).promise;
+ const pdfjs=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/pdf.mjs');pdfjs.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/pdf.worker.mjs';const pdf=await pdfjs.getDocument({data:await f.arrayBuffer()}).promise;
  if(pdf.numPages>10)throw Error('Use a PDF of 10 pages or fewer.');for(let i=1;i<=pdf.numPages;i++){const p=await pdf.getPage(i);const c=await p.getTextContent();text+=c.items.map(x=>x.str+(x.hasEOL?'\n':' ')).join('')+'\n';}if(!text.trim())throw Error('Scanned PDF: upload a page as JPG or PNG instead.');
  }else if(/^image\/(png|jpeg)$/.test(f.type)){const {createWorker}=await import('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/+esm');const w=await createWorker('eng');try{text=(await w.recognize(f)).data.text;}finally{await w.terminate();}}else throw Error('Unsupported file type');el('raw').value=text;el('import-status').textContent='Check extracted text and organize it under the category headings before comparing.';
  }catch(e){el('import-status').textContent=e.message+' You may paste corrected text manually.';}finally{el('extract').disabled=false;el('file').disabled=false;el('same').disabled=false;}
