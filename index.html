@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>My summary | SMART Patient App</title>
+  <title>CareReady | Patient Health Passport</title>
   <script src="https://cdn.jsdelivr.net/npm/fhirclient@3.0.1/bundle/fhir-client.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <style>
@@ -16,11 +16,13 @@
     .error { color: #8a1f1f; }
     .muted { color: #444; }
     #qr { display: none; margin-top: 0.75rem; }
+
+*{box-sizing:border-box} body{max-width:850px;background:#faf9f5;color:#30332b;margin:24px auto;font-size:16px} header{background:#41492d;color:#f6c9dd;padding:24px;border-radius:18px} h1{margin:0;font-size:2.5rem} header p{margin:4px 0} h2{color:#41492d;font-size:1.25rem} .profile,.panel,details{padding:18px;border:1px solid #d9ddce;border-radius:14px;background:white;margin:14px 0}.profile,.blush{background:#fceef4} button{background:#41492d;color:white;border:0;border-radius:8px;padding:10px 16px;margin:8px 0;cursor:pointer} button:disabled{opacity:.5} a{color:#41492d} summary{cursor:pointer;font-weight:700;color:#41492d} label{display:block;margin:10px 0} textarea{display:block;border:1px solid #747b42;border-radius:8px;padding:10px;background:white} progress{width:100%;accent-color:#747b42} .match{background:white;border:1px solid #d9ddce;border-radius:10px;padding:12px;margin:10px 0;overflow-wrap:anywhere} .muted{color:#62674f} input[type=file]{max-width:100%} select{max-width:100%;padding:8px} [hidden]{display:none!important} button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #747b42;outline-offset:3px}
   </style>
 </head>
 <body>
   <main>
-    <h1>My summary</h1>
+    <header><h1>CareReady.</h1><p>Your health, in one place.</p></header><p class="muted">Educational prototype · Synthetic patient data only</p>
 
     <section id="signed-out">
       <p>Sign in as the patient. This app builds an International Patient Summary from your sandbox record, then a SMART Health Link you can scan.</p>
@@ -31,23 +33,13 @@
     </section>
 
     <section id="record" hidden>
-      <h2>Patient</h2>
-      <p id="identity"></p>
-
-      <h2>Problems</h2>
-      <ul id="problems"></ul>
-      <h2>Allergies</h2>
-      <ul id="allergies"></ul>
-      <h2>Medications</h2>
-      <ul id="medications"></ul>
-      <h2>Immunizations</h2>
-      <ul id="immunizations"></ul>
-      <h2>Results</h2>
-      <ul id="results"></ul>
-
+<div class="profile"><h2>Patient profile</h2><p id="identity"></p></div>
+<h2>01. Review your records</h2><p id="progress-label">0 of 5 sections reviewed</p><progress id="progress" max="5" value="0"></progress><div id="cards"></div>
+<section class="panel blush"><h2>02. Import additional records</h2><p>Use fictional records only. Confirm that the document belongs to the selected patient.</p><input id="file" type="file" accept=".pdf,.txt,image/png,image/jpeg"><label><input type="checkbox" id="same"> I confirm this document belongs to this patient.</label><button id="extract">Extract text</button><p id="import-status" role="status"></p><label for="raw">Extracted text — check against the original and correct errors</label><textarea id="raw" placeholder="Use headings such as Medications, Allergies, Conditions, Results or Immunizations, with one item per line."></textarea><button id="analyze">Compare with electronic records</button><div id="matches"></div></section>
+<section class="panel"><h2>03. Personal summary</h2><p>Electronic records and selected imported items remain separately identified. Notes are temporary and not sent to the EHR or SMART Health Link.</p><button id="make-summary">Create personal summary</button><textarea id="personal" readonly aria-label="Personal summary"></textarea><button id="copy-summary">Copy summary</button><p id="copy-status" role="status"></p></section>
       <section>
-        <h2>SMART Health Link</h2>
-        <p class="muted">Creates a SMART Health Link and hosts the encrypted summary on the public SHL demo server so you can scan right away.</p>
+        <h2>04. Share electronic summary</h2>
+        <p class="muted">Shares only the original electronic summary using a public demo server. Anyone with the link can access it. Never use real patient data.</p>
         <p><button id="share" type="button">Create health link</button></p>
         <p id="share-status" class="muted"></p>
         <textarea id="share-link" hidden readonly></textarea>
@@ -64,6 +56,14 @@
     var cameBackFromAuth = params.has("code") || params.has("error") || params.has("state");
     var summary = null;
 
+    var groups = {allergies:"Allergies",medications:"Medications",problems:"Medical conditions",results:"Test results",immunizations:"Immunizations"};
+    var failed = new Set();
+    Object.keys(groups).forEach(function(id){
+      var d=document.createElement('details'); d.open=id==='allergies'||id==='medications';
+      d.innerHTML='<summary>'+groups[id]+'</summary><ul id="'+id+'"></ul><label><input type="checkbox" class="review"> Mark as reviewed</label><label><input type="checkbox" class="flag"> Flag for discussion</label><textarea class="note" aria-label="Discussion note" placeholder="Optional discussion note"></textarea>';
+      document.getElementById('cards').append(d); d.dataset.group=id;
+    });
+    document.getElementById('cards').addEventListener('change',function(){var n=document.querySelectorAll('.review:checked').length;document.getElementById('progress').value=n;document.getElementById('progress-label').textContent=n+' of 5 sections reviewed';});
     FHIR.oauth2.ready()
       .then(loadSummary)
       .then(showSummary)
@@ -112,7 +112,7 @@
         .then(function (bundle) {
           return ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; }).filter(Boolean);
         })
-        .catch(function () { return []; });
+        .catch(function () { failed.add(type); return []; });
     }
 
     function showSummary(data) {
@@ -122,7 +122,7 @@
       document.getElementById("identity").textContent = [
         formatName(patient),
         patient.gender || "gender not recorded",
-        patient.birthDate || "birth date not recorded",
+        patient.birthDate && /^\d{4}-\d{2}-\d{2}$/.test(patient.birthDate) ? new Date(patient.birthDate+"T12:00:00").toLocaleDateString("en-US",{year:"numeric",month:"long",day:"numeric"}) : (patient.birthDate || "birth date not recorded"),
         formatAge(patient.birthDate)
       ].join(" · ");
       fillList("problems", data.problems, function (item) { return codeText(item.code); });
@@ -137,7 +137,7 @@
       list.textContent = "";
       if (!items.length) {
         var empty = document.createElement("li");
-        empty.textContent = "None recorded";
+        empty.textContent = failed.has(({problems:"Condition",allergies:"AllergyIntolerance",medications:"MedicationRequest",immunizations:"Immunization",results:"Observation"})[id]) ? "Could not retrieve records" : "No items returned — this does not confirm absence.";
         list.appendChild(empty);
         return;
       }
@@ -319,5 +319,39 @@
       node.textContent = (error && error.message) || String(error);
     }
   </script>
-</body>
+<script>
+const el=id=>document.getElementById(id);
+let imported=[];
+const norm=t=>t.toLowerCase().replace(/[^a-z0-9.]+/g,' ').trim();
+const labels={allergies:'Allergies',medications:'Medications',problems:'Medical conditions',results:'Test results',immunizations:'Immunizations'};
+function resetImport(){imported=[];el('matches').replaceChildren();el('personal').value='';}
+el('file').onchange=()=>{resetImport();el('raw').value='';el('same').checked=false;};
+el('same').onchange=()=>{if(!el('same').checked)resetImport();};
+el('raw').oninput=resetImport;
+el('extract').onclick=async()=>{
+ const f=el('file').files[0]; if(!f||!el('same').checked){el('import-status').textContent='Choose a file and confirm patient identity first.';return;}
+ if(f.size>10*1024*1024){el('import-status').textContent='Choose a file under 10 MB.';return;}
+ el('extract').disabled=true;el('file').disabled=true;el('same').disabled=true;resetImport();el('raw').value='';el('import-status').textContent='Extracting text locally…';
+ try{let text='';if(/\.txt$/i.test(f.name))text=await f.text();else if(/\.pdf$/i.test(f.name)){
+ const pdfjs=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.mjs');pdfjs.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.mjs';const pdf=await pdfjs.getDocument({data:await f.arrayBuffer()}).promise;
+ if(pdf.numPages>10)throw Error('Use a PDF of 10 pages or fewer.');for(let i=1;i<=pdf.numPages;i++){const p=await pdf.getPage(i);const c=await p.getTextContent();text+=c.items.map(x=>x.str+(x.hasEOL?'\n':' ')).join('')+'\n';}if(!text.trim())throw Error('Scanned PDF: upload a page as JPG or PNG instead.');
+ }else if(/^image\/(png|jpeg)$/.test(f.type)){const {createWorker}=await import('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/+esm');const w=await createWorker('eng');try{text=(await w.recognize(f)).data.text;}finally{await w.terminate();}}else throw Error('Unsupported file type');el('raw').value=text;el('import-status').textContent='Check extracted text and organize it under the category headings before comparing.';
+ }catch(e){el('import-status').textContent=e.message+' You may paste corrected text manually.';}finally{el('extract').disabled=false;el('file').disabled=false;el('same').disabled=false;}
+};
+function existing(group){return (summary[group]||[]).map(r=>group==='medications'?medicationName(r):group==='results'?resultLine(r):codeText(group==='immunizations'?r.vaccineCode:r.code));}
+el('analyze').onclick=()=>{
+ resetImport();if(!summary||!el('same').checked){el('import-status').textContent='Confirm patient identity before comparing.';return;}
+ let group=null;const heads={allergies:'allergies',medications:'medications',conditions:'problems','medical conditions':'problems',problems:'problems',results:'results','test results':'results',immunizations:'immunizations'};
+ for(let line of el('raw').value.split(/\n/)){line=line.trim().replace(/^[-•]\s*/,'');if(!line)continue;let h=norm(line.replace(/:$/,''));if(heads[h]){group=heads[h];continue;}if(!group)continue;
+ const n=norm(line), old=existing(group);const exact=old.find(x=>norm(x)===n)||imported.find(x=>x.group===group&&norm(x.text)===n)?.text;
+ const near=old.find(x=>{const a=norm(x).split(' ')[0];return a.length>=4&&n.split(' ').includes(a);});
+ const status=exact?'Possible duplicate':near?'Possible discrepancy / related item':'Not matched in retrieved records';
+ imported.push({group,text:line,status,match:exact||near||'',choice:exact?'exclude':'pending'});
+ }
+ for(const item of imported){const d=document.createElement('div');d.className='match';const p=document.createElement('p');p.textContent=labels[item.group]+': '+item.text+' — '+item.status+(item.match?' | Match: '+item.match:'');d.append(p);const sel=document.createElement('select');sel.setAttribute('aria-label','Review '+item.text);for(const [v,t] of [['pending','Needs review'],['include','Include as patient-confirmed'],['discuss','Flag for discussion'],['exclude','Exclude']]){const o=new Option(t,v);sel.add(o);}sel.value=item.choice;sel.onchange=()=>{item.choice=sel.value;el('personal').value='';};d.append(sel);el('matches').append(d);}
+ el('import-status').textContent=imported.length?imported.length+' candidate items. Matching is approximate; check each against the source.':'No items found. Add category headings and one item per line.';
+};
+el('make-summary').onclick=()=>{if(!summary)return;let lines=['CareReady personal summary — synthetic data',formatName(summary.patient),'Electronic records (retrieved subset):'];for(const g of Object.keys(labels)){lines.push(labels[g]+': '+(existing(g).join('; ')||'No items returned / availability uncertain'));}lines.push('Patient-confirmed imported information (not clinician verified):');for(const i of imported.filter(x=>x.choice==='include'))lines.push(labels[i.group]+': '+i.text+' [uploaded document]');lines.push('Discussion checklist:');for(const i of imported.filter(x=>x.choice==='discuss'))lines.push(labels[i.group]+': '+i.text+' [uploaded document; '+i.status+']');document.querySelectorAll('#cards details').forEach(d=>{if(d.querySelector('.flag').checked||d.querySelector('.note').value.trim())lines.push(labels[d.dataset.group]+': '+(d.querySelector('.note').value||'Discuss with provider'));});lines.push('Pending imported items: '+imported.filter(x=>x.choice==='pending').length+' (not included).');el('personal').value=lines.join('\n');};
+el('copy-summary').onclick=async()=>{try{if(!el('personal').value)throw Error('Create the summary first.');await navigator.clipboard.writeText(el('personal').value);el('copy-status').textContent='Copied.';}catch(e){el('copy-status').textContent=e.message;}};
+</script></body>
 </html>
